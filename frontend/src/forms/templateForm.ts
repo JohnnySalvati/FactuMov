@@ -9,6 +9,7 @@
 
 import {
   Concepto,
+  Currency,
   IVA_ALIQUOT_RATES,
   IvaAliquot,
   VoucherType,
@@ -56,6 +57,8 @@ export interface TemplateForm {
   customer_id: string | null
   pos: string
   concepto: Concepto
+  // En qué moneda se cargan los precios. Ver `Currency` en `api/types.ts`.
+  currency: Currency
   /**
    * El asunto y el cuerpo del mail con el que se manda la factura de este modelo.
    *
@@ -98,6 +101,7 @@ export function emptyForm(): TemplateForm {
     // informa uno solo, y cuando hay varios obliga a elegir — ver `PointOfSaleField`.
     pos: '',
     concepto: Concepto.products,
+    currency: Currency.ARS,
     // Vacíos, o sea el mail de FactuMov. Es lo que manda un modelo que nadie personalizó, y es
     // el default correcto también para el que se importa de un PDF: `fromDraft` parte de acá.
     email_subject: '',
@@ -364,6 +368,7 @@ export function toPayload(
     customer_id: form.customer_id,
     pos: Number(form.pos),
     concepto: form.concepto,
+    currency: form.currency,
     // El campo vacío viaja como `null` y no como `''`. Para el backend son lo mismo —el schema
     // convierte el blanco a `null`— pero el 402 del plan se dispara sobre los textos que
     // **llegan con contenido**, así que mandar el vacío haría que un Free chocara el límite de

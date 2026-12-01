@@ -236,6 +236,12 @@ function InvoiceScreen({ id }: { id: string }) {
             {/* A diferencia del editor, acá el total **no** es una cuenta nuestra: es el
                 importe que ARCA autorizó, guardado en la factura. */}
             <p className="totals-note">Importe autorizado por ARCA con el CAE de arriba.</p>
+            {data.exchange_rate !== null && (
+              <p className="totals-note">
+                Precios del modelo en dólares, convertidos a una cotización de{' '}
+                {money.format(Number(data.exchange_rate))} por US$ 1.
+              </p>
+            )}
           </div>
 
           <div className="card stack">

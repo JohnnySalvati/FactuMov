@@ -3,6 +3,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 
 import { ApiError, api } from '../api/client'
 import {
+  Currency,
   VOUCHER_TYPE_LABELS,
   type EmitRequest,
   type Invoice,
@@ -11,7 +12,8 @@ import {
 import { DictateDate } from '../components/DictateDate'
 import { Notice } from '../components/Notice'
 import { SpeakToggle } from '../components/SpeakToggle'
-import { formatDate, isoDate, money } from '../format'
+import { dollars, formatDate, isoDate, money } from '../format'
+import { parseAmount } from '../forms/templateForm'
 import { useResource } from '../hooks/useResource'
 import { say, spokenAmount, spokenDate } from '../speak'
 import { useSubscription } from '../subscription/useSubscription'
@@ -75,6 +77,25 @@ function dateParam(params: URLSearchParams, key: string): string | undefined {
 }
 
 /**
+ * La cotización tal como la tipeó el usuario → el string que espera la API, o `undefined` si
+ * todavía no es una cotización.
+ *
+ * Acepta la coma decimal, que es como se escribe acá (`1450,50`), con la misma regla que los
+ * precios del editor. Se recorta a cuatro decimales porque es lo que guarda la columna: un
+ * quinto decimal sería un 422 sobre algo que nadie va a notar.
+ */
+function rateParam(text: string): string | undefined {
+  if (text.trim() === '') return undefined
+  const value = parseAmount(text)
+  return value > 0 ? String(Number(value.toFixed(4))) : undefined
+}
+
+/** `"1450.5"` → `"1450,5"`: la cotización que propone el servidor, escrita como se tipea acá. */
+function rateText(decimal: string): string {
+  return String(Number(decimal)).replace('.', ',')
+}
+
+/**
  * Todo el comprobante, dicho en voz alta.
  *
  * **Es la lectura completa de lo que se va a emitir**, y por eso ocurre acá y no en la grilla:
@@ -105,7 +126,9 @@ function previewAloud(
     `${VOUCHER_TYPE_LABELS[data.voucher_type]}, punto de venta ${data.pos}`,
     `Emite ${data.issuer_name}`,
     `A ${data.customer_name}`,
-    `Total ${spokenAmount(data.total)}`,
+    data.total !== null
+      ? `Total ${spokenAmount(data.total)}`
+      : 'Falta la cotización del dólar para saber el total en pesos',
     `Fecha ${spokenDate(date, today)}`,
   ]
   if (data.needs_service_dates) {
@@ -120,9 +143,28 @@ function previewAloud(
 }
 
 function EmitScreen({ id }: { id: string }) {
+  // La cotización del dólar, para los modelos en dólares. `undefined` = el usuario no la tocó,
+  // o sea que vale la que propone el preview (la de la emisión anterior). Es texto y no número
+  // por lo mismo que los precios del editor: se tipea con coma.
+  const [typedRate, setTypedRate] = useState<string>()
+  // La que se le pide al preview va con un respiro de medio segundo: sin él, tipear `1450`
+  // son cuatro requests, y el total en pesos saltaría por 1, 14, 145 y 1450.
+  const [queriedRate, setQueriedRate] = useState<string>()
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setQueriedRate(typedRate === undefined ? undefined : rateParam(typedRate)),
+      500,
+    )
+    return () => window.clearTimeout(timer)
+  }, [typedRate])
+
   const fetcher = useCallback(
-    () => api.get<InvoicePreview>(`/invoice-templates/${id}/preview`),
-    [id],
+    () =>
+      api.get<InvoicePreview>(
+        `/invoice-templates/${id}/preview` +
+          (queriedRate !== undefined ? `?exchange_rate=${queriedRate}` : ''),
+      ),
+    [id, queriedRate],
   )
   const preview = useResource(fetcher)
   const navigate = useNavigate()
@@ -167,6 +209,7 @@ function EmitScreen({ id }: { id: string }) {
     const body: EmitRequest = {
       ...(preview.data?.needs_service_dates ? period : {}),
       ...(chosenDate !== undefined ? { date: chosenDate } : {}),
+      ...(rate !== undefined ? { exchange_rate: rate } : {}),
     }
     try {
       const invoice = await api.post<Invoice>(`/invoice-templates/${id}/emit`, body)
@@ -184,6 +227,22 @@ function EmitScreen({ id }: { id: string }) {
   }
 
   const data = preview.data
+  const isUsd = data?.currency === Currency.USD
+  // La cotización con la que se va a emitir: la tipeada o, si no se tocó, la que propuso el
+  // preview. Solo para modelos en dólares; a uno en pesos no se le manda nada.
+  const rate = !isUsd
+    ? undefined
+    : typedRate !== undefined
+      ? rateParam(typedRate)
+      : (data?.exchange_rate ?? undefined)
+  // **El total que se ve tiene que ser el de la cotización que se va a mandar.** Mientras el
+  // preview no alcanzó lo que se está tipeando, el número de la pantalla es de otra
+  // cotización, y el botón espera: emitir es irreversible y el total es lo que se confirma.
+  const rateSettled =
+    !isUsd ||
+    (rate !== undefined &&
+      data?.exchange_rate != null &&
+      Number(data.exchange_rate) === Number(rate))
 
   /**
    * Apenas la pantalla tiene qué mostrar, la app la lee entera. **Una sola vez.**
@@ -253,11 +312,50 @@ function EmitScreen({ id }: { id: string }) {
                 {data.customer_name} <span className="muted">({data.customer_doc_number})</span>
               </dd>
             </div>
+            {isUsd && data.foreign_total !== null && (
+              <div>
+                <dt>Total en dólares</dt>
+                <dd>{dollars.format(Number(data.foreign_total))}</dd>
+              </div>
+            )}
             <div>
-              <dt>Total</dt>
-              <dd className="amount">{money.format(Number(data.total))}</dd>
+              <dt>{isUsd ? 'Total en pesos' : 'Total'}</dt>
+              <dd className="amount">
+                {data.total !== null && rateSettled ? (
+                  money.format(Number(data.total))
+                ) : (
+                  <span className="muted">
+                    {rate === undefined ? 'Cargá la cotización' : 'Calculando…'}
+                  </span>
+                )}
+              </dd>
             </div>
           </dl>
+
+          {/* Solo para modelos en dólares. La factura sale en pesos, así que el que decide
+              cuántos es el usuario, con la cotización de hoy. Viene con la de la emisión
+              anterior puesta —el que factura todos los meses lo mismo la corrige— y el total
+              en pesos de arriba se recalcula con cada cambio. */}
+          {isUsd && (
+            <div>
+              <label htmlFor="exchange_rate">Cotización del dólar</label>
+              <div className="narrow">
+                <input
+                  id="exchange_rate"
+                  inputMode="decimal"
+                  placeholder="1450,00"
+                  value={
+                    typedRate ?? (data.exchange_rate !== null ? rateText(data.exchange_rate) : '')
+                  }
+                  onChange={(event) => setTypedRate(event.target.value)}
+                />
+              </div>
+              <span className="field-hint">
+                Cuántos pesos vale un dólar hoy. Cada precio del modelo se multiplica por esto y
+                la factura sale en pesos; la cotización queda impresa al pie.
+              </span>
+            </div>
+          )}
 
           {/* Que las fechas hayan venido dictadas **se dice**. La pantalla es idéntica con
               hoy puesto por default que con una fecha que entendió el micrófono, y son dos
@@ -342,7 +440,10 @@ function EmitScreen({ id }: { id: string }) {
             </Notice>
           )}
 
-          <button type="submit" disabled={busy || data.blocked_reason !== null}>
+          <button
+            type="submit"
+            disabled={busy || data.blocked_reason !== null || !rateSettled || data.total === null}
+          >
             {busy ? 'Emitiendo…' : `Emitir factura ${data.voucher_type}`}
           </button>
         </form>

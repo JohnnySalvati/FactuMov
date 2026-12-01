@@ -285,6 +285,9 @@ function fromDraft(draft: InvoiceTemplateDraft): TemplateForm {
     customer_id: draft.customer_id,
     pos: draft.pos !== null ? String(draft.pos) : blank.pos,
     concepto: draft.concepto,
+    // Un PDF importado es una factura ya emitida, y esas salen en pesos: el modelo arranca en
+    // pesos con los precios que traía. Pasarlo a dólares es cambiar la moneda y los precios.
+    currency: blank.currency,
     // El PDF importado no dice nada del mail con el que se mandó, así que el modelo nuevo
     // arranca con el texto de FactuMov, igual que uno empezado en blanco.
     email_subject: blank.email_subject,

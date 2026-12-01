@@ -156,6 +156,11 @@ def _context(invoice: Invoice) -> dict[str, Any]:
         ],
         "net_total": format_amount(invoice.net_total),
         "total": format_amount(invoice.total),
+        # Solo en las facturas de un modelo en dólares. Con `_trim` y no `format_amount`
+        # porque es una cotización y no un importe: tiene hasta cuatro decimales.
+        "exchange_rate": (
+            _trim(invoice.exchange_rate) if invoice.exchange_rate is not None else None
+        ),
         "qr": build_qr(invoice),
     }
 

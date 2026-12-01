@@ -1,10 +1,11 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
-from factumov.enums import Concepto, VoucherType
+from factumov.enums import Concepto, Currency, VoucherType
 from factumov.schemas.invoice_template_line import (
     InvoiceTemplateLineCreate,
     InvoiceTemplateLineRead,
@@ -48,6 +49,9 @@ class InvoiceTemplateCreate(BaseModel):
     customer_id: UUID
     pos: int = Field(gt=0)
     concepto: Concepto = Concepto.products
+    # En qué moneda están los `unit_price` de las líneas. La factura sale siempre en pesos:
+    # ver `Currency`.
+    currency: Currency = Currency.ARS
 
     # El mail con el que se manda la factura. Opcionales y con `None` por default: el modelo
     # que no dice nada manda el texto de la app, que es lo que hacían todos hasta ahora.
@@ -71,6 +75,10 @@ class InvoiceTemplateRead(BaseModel):
     voucher_type: VoucherType
     pos: int
     concepto: Concepto
+    currency: Currency
+    # La cotización de la última emisión, o `None` si nunca se emitió en dólares. Solo de
+    # lectura: no se escribe desde el editor sino al emitir. Ver el modelo.
+    last_exchange_rate: Decimal | None
     # `None` = "el mail por default". La pantalla lo dibuja como el campo vacío con el texto de
     # la app de placeholder, que es la forma de que se vea qué se manda sin fingir que es algo
     # que el usuario escribió.
@@ -88,6 +96,7 @@ class InvoiceTemplateUpdate(BaseModel):
     customer_id: UUID | None = None
     pos: int | None = Field(default=None, gt=0)
     concepto: Concepto | None = None
+    currency: Currency | None = None
     # Acá `None` es ambiguo a propósito y el CRUD la deshace con `exclude_unset`: el PATCH que
     # no trae el campo lo deja como estaba, y el que lo trae en `null` —o en blanco— lo borra,
     # o sea vuelve al texto por default. Borrarlo **no** pide ser Pro: es la única forma que

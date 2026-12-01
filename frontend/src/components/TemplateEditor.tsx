@@ -1,9 +1,11 @@
 import { useEffect } from 'react'
 import { Link, useNavigate } from 'react-router'
 
-import { money } from '../format'
+import { dollars, money } from '../format'
 import {
   CONCEPTO_LABELS,
+  CURRENCY_LABELS,
+  Currency,
   IVA_ALIQUOT_LABELS,
   IvaAliquot,
   VOUCHER_TYPE_LABELS,
@@ -83,6 +85,9 @@ export function TemplateEditor({
   const pointsOfSale = usePointsOfSale(value.fiscal_identity_id)
 
   const sums = totals(value, voucherType)
+  // Las cuentas son las mismas en las dos monedas: lo único que cambia es el signo con el que
+  // se muestran. La conversión a pesos no ocurre acá sino al emitir, con la cotización del día.
+  const amount = value.currency === Currency.USD ? dollars : money
 
   function patch(changes: Partial<TemplateForm>) {
     onChange({ ...value, ...changes })
@@ -186,7 +191,30 @@ export function TemplateEditor({
               ))}
             </select>
           </div>
+          <div>
+            <label htmlFor="t-currency">Precios en</label>
+            <select
+              id="t-currency"
+              value={value.currency}
+              onChange={(event) => patch({ currency: event.target.value as Currency })}
+            >
+              {Object.entries(CURRENCY_LABELS).map(([code, label]) => (
+                <option key={code} value={code}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
+        {/* Cambiar la moneda no convierte los precios cargados: el que pasa a dólares un
+            alquiler de $ 500.000 tiene que escribir los US$ que cobra, no que la app los
+            deduzca con una cotización que acá no existe. */}
+        {value.currency === Currency.USD && (
+          <span className="field-hint">
+            Cargá los precios en dólares. La factura sale en pesos: al emitirla te pedimos la
+            cotización del día y convertimos cada precio con ella.
+          </span>
+        )}
       </div>
 
       <div className="card stack">
@@ -228,7 +256,7 @@ export function TemplateEditor({
 
             <div className="line-amount">
               <span className="muted">Importe</span>
-              <strong>{money.format(lineAmount(line, voucherType))}</strong>
+              <strong>{amount.format(lineAmount(line, voucherType))}</strong>
             </div>
           </div>
         ))}
@@ -244,15 +272,15 @@ export function TemplateEditor({
         <div className="totals">
           <div>
             <span className="muted">Neto</span>
-            <span>{money.format(sums.net)}</span>
+            <span>{amount.format(sums.net)}</span>
           </div>
           <div>
             <span className="muted">IVA</span>
-            <span>{money.format(sums.iva)}</span>
+            <span>{amount.format(sums.iva)}</span>
           </div>
           <div className="totals-total">
             <span>Total</span>
-            <strong>{money.format(sums.total)}</strong>
+            <strong>{amount.format(sums.total)}</strong>
           </div>
         </div>
         <p className="totals-note">

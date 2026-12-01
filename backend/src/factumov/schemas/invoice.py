@@ -4,7 +4,14 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from factumov.enums import Balance360Status, Concepto, CondicionIva, DocType, VoucherType
+from factumov.enums import (
+    Balance360Status,
+    Concepto,
+    CondicionIva,
+    Currency,
+    DocType,
+    VoucherType,
+)
 from factumov.schemas.invoice_line import InvoiceLineRead
 
 
@@ -21,12 +28,18 @@ class EmitRequest(BaseModel):
     cosa —se facturó el viernes y se cargó el lunes— y ARCA la acepta dentro de una ventana de
     pocos días alrededor de hoy. Qué días son lo decide el concepto del modelo, que este
     schema no ve: lo valida `services/emission.py`, igual que pasa con las fechas de servicio.
+
+    **`exchange_rate` es la cotización del día**, cuántos pesos vale un dólar. Hace falta solo
+    si el modelo tiene los precios en dólares, y con un modelo en pesos se ignora. Es lo mismo
+    que con las fechas de servicio: que sea obligatoria lo dice el modelo, que este schema no
+    ve, así que lo chequea el router.
     """
 
     date: datetime.date | None = None
     from_date: datetime.date | None = None
     to_date: datetime.date | None = None
     due_date: datetime.date | None = None
+    exchange_rate: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
 
     @model_validator(mode="after")
     def _service_dates_go_together(self) -> "EmitRequest":
@@ -87,6 +100,8 @@ class InvoiceRead(BaseModel):
     net_total: Decimal
     iva_total: Decimal
     total: Decimal
+    # La cotización con la que se pasó a pesos un modelo en dólares; `None` si era en pesos.
+    exchange_rate: Decimal | None
 
     issuer_name: str
     # El nombre de fantasía **tal como salió impreso**, no el que la ficha tiene hoy: es una
@@ -148,9 +163,19 @@ class InvoicePreview(BaseModel):
     customer_name: str
     customer_doc_number: str
     customer_email: str | None
-    net_total: Decimal
-    iva_total: Decimal
-    total: Decimal
+    # Los importes **en pesos**, que es lo que se declara. Con un modelo en dólares hace falta
+    # una cotización para tenerlos, y si no hay ninguna —ni la que mandó la pantalla ni la de
+    # la emisión anterior— vienen en `None`: inventarlos con otra cosa sería mostrar en la
+    # pantalla de confirmar un número que no es el que se va a emitir.
+    net_total: Decimal | None
+    iva_total: Decimal | None
+    total: Decimal | None
+    # La moneda del modelo, y para uno en dólares el total en dólares —el que está cargado, el
+    # que el usuario reconoce— y la cotización con la que se calcularon los pesos de arriba:
+    # la que pidió la pantalla o, si no pidió ninguna, la última que se usó con este modelo.
+    currency: Currency
+    foreign_total: Decimal | None
+    exchange_rate: Decimal | None
     needs_service_dates: bool
     # La fecha propuesta para el comprobante —hoy— y los dos extremos que ARCA aceptaría. Van
     # calculados por el backend con la misma función que después valida la emisión: si los

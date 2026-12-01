@@ -1,9 +1,10 @@
 import logging
 import uuid
 from datetime import date
+from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
 from factumov.crud import balance360_connection as balance360_connection_crud
@@ -17,6 +18,7 @@ from factumov.dependencies import (
     enforce_rate_limit,
     get_current_user,
 )
+from factumov.enums import Currency
 from factumov.exceptions import (
     ArcaError,
     DelegationNotVerifiedError,
@@ -24,6 +26,7 @@ from factumov.exceptions import (
     DuplicateInvoiceNumberError,
     DuplicateInvoiceTemplateNameError,
     InvalidEmissionDateError,
+    MissingExchangeRateError,
     PlanLimitReachedError,
     UnknownCustomerError,
     UnknownFiscalIdentityError,
@@ -40,10 +43,15 @@ from factumov.schemas.invoice_template import (
 from factumov.schemas.invoice_template_draft import InvoiceTemplateDraft
 from factumov.services import balance360
 from factumov.services import subscription as subscription_service
-from factumov.services.emission import EmissionRequest, emission_date_bounds, emit
+from factumov.services.emission import (
+    EmissionRequest,
+    emission_date_bounds,
+    emit,
+    peso_lines,
+)
 from factumov.services.invoice_draft import build_draft
 from factumov.services.invoice_parser import parse_invoice_pdf
-from factumov.services.invoice_totals import LineAmounts, compute_totals
+from factumov.services.invoice_totals import compute_totals
 from factumov.services.rate_limit import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -204,7 +212,10 @@ def delete_invoice_template(invoice_template: InvoiceTemplateDep, db: SessionDep
 
 @router.get("/{invoice_template_id}/preview", response_model=InvoicePreview)
 def preview_emission(
-    invoice_template: InvoiceTemplateDep, db: SessionDep, user: CurrentUserDep
+    invoice_template: InvoiceTemplateDep,
+    db: SessionDep,
+    user: CurrentUserDep,
+    exchange_rate: Annotated[Decimal | None, Query(gt=0, max_digits=18, decimal_places=4)] = None,
 ) -> InvoicePreview:
     """Qué comprobante saldría si se emitiera este modelo ahora. **No emite nada.**
 
@@ -218,17 +229,27 @@ def preview_emission(
 
     Es GET porque de verdad no escribe nada: acá un prefetch o un reintento son inofensivos,
     que es exactamente lo contrario de lo que pasa con `/emit`.
+
+    **Con un modelo en dólares, `?exchange_rate=` es la cotización que está tipeando el
+    usuario**, y la pantalla vuelve a pedir el preview con cada cambio para mostrar el total en
+    pesos que de verdad se va a declarar. Sin parámetro se usa la de la emisión anterior de
+    este modelo, que es la que la pantalla propone; sin ninguna de las dos, los pesos vienen en
+    `None` y el total en dólares sigue estando. Con un modelo en pesos el parámetro se ignora.
     """
-    totals = compute_totals(
-        invoice_template.voucher_type,
-        [
-            LineAmounts(
-                quantity=line.quantity,
-                unit_price=line.unit_price,
-                iva_aliquot=line.iva_aliquot,
-            )
-            for line in invoice_template.lines
-        ],
+    template = invoice_template
+    rate: Decimal | None = None
+    foreign_total: Decimal | None = None
+    if template.currency is Currency.USD:
+        rate = exchange_rate if exchange_rate is not None else template.last_exchange_rate
+        # El total en dólares es la cuenta de siempre sobre los precios tal como están
+        # cargados: una cotización de 1 es "no convertir".
+        foreign_total = compute_totals(
+            template.voucher_type, peso_lines(template, Decimal(1))
+        ).total
+    totals = (
+        compute_totals(template.voucher_type, peso_lines(template, rate))
+        if template.currency is Currency.ARS or rate is not None
+        else None
     )
     # Dos motivos posibles de bloqueo y un solo campo, porque la pantalla muestra un aviso y
     # no una lista: el que gana es el de la delegación, que es condición para que ese CUIT
@@ -252,9 +273,12 @@ def preview_emission(
         customer_name=invoice_template.customer.name,
         customer_doc_number=invoice_template.customer.doc_number,
         customer_email=invoice_template.customer.email,
-        net_total=totals.net,
-        iva_total=totals.iva,
-        total=totals.total,
+        net_total=totals.net if totals else None,
+        iva_total=totals.iva if totals else None,
+        total=totals.total if totals else None,
+        currency=template.currency,
+        foreign_total=foreign_total,
+        exchange_rate=rate,
         needs_service_dates=invoice_template.concepto.needs_service_dates,
         date=today,
         min_date=min_date,
@@ -325,10 +349,16 @@ def emit_invoice(
                 from_date=data.from_date,
                 to_date=data.to_date,
                 due_date=data.due_date,
+                exchange_rate=data.exchange_rate,
             ),
         )
     except DelegationNotVerifiedError:
         raise HTTPException(status_code=409, detail=_DELEGATION_MISSING_DETAIL)
+    except MissingExchangeRateError:
+        raise HTTPException(
+            status_code=422,
+            detail="Este modelo tiene los precios en dólares: cargá la cotización del día.",
+        )
     except InvalidEmissionDateError as error:
         # 422 y no 502: es un dato del request que el usuario puede corregir, y el mensaje ya
         # dice qué fechas sí entran. Es la única excepción de ARCA cuyo detalle sí se propaga,

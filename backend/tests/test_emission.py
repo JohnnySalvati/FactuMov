@@ -28,6 +28,7 @@ from factumov.enums import (
     Balance360Status,
     Concepto,
     CondicionIva,
+    Currency,
     DocType,
     IvaAliquot,
     VoucherType,
@@ -1148,3 +1149,122 @@ def test_sin_cuenta_conectada_emitir_no_deja_nada_pendiente(client, db, template
     response = emit(client, template.id)
 
     assert response.json()["balance360_status"] is None
+
+
+# --- Modelos en dólares ----------------------------------------------------------------------
+#
+# El modelo guarda los precios en dólares y la factura sale en pesos: cada precio unitario se
+# multiplica por la cotización que se carga al emitir. Ver `Currency` y `peso_lines`.
+
+
+@pytest.fixture
+def usd_template(db, template):
+    """El mismo alquiler de `template` —una línea de 100, en una B—, pero en dólares."""
+    template.currency = Currency.USD
+    db.flush()
+    return template
+
+
+def test_a_dollar_template_needs_the_exchange_rate(client, usd_template, wsfe_calls):
+    response = emit(client, usd_template.id)
+
+    assert response.status_code == 422
+    assert "cotización" in response.json()["detail"]
+    # Muere antes de salir a la red: ni siquiera se pregunta el último número.
+    assert wsfe_calls.calls["cae"] == []
+
+
+def test_the_last_rate_is_not_applied_on_its_own(client, db, usd_template, wsfe_calls):
+    """La cotización anterior es una propuesta de la pantalla, no un relleno del servidor."""
+    usd_template.last_exchange_rate = Decimal("1000")
+    db.flush()
+
+    assert emit(client, usd_template.id).status_code == 422
+
+
+def test_a_dollar_template_is_emitted_in_pesos(client, db, usd_template, wsfe_calls):
+    response = emit(client, usd_template.id, exchange_rate="1450.5")
+
+    assert response.status_code == 201
+    invoice = db.execute(select(Invoice)).scalars().one()
+    assert invoice.total == Decimal("145050.00")
+    assert invoice.lines[0].unit_price == Decimal("145050.00")
+    assert invoice.exchange_rate == Decimal("1450.5")
+    detail = wsfe_calls.calls["cae"][0]["FeCAEReq"]["FeDetReq"]["FECAEDetRequest"][0]
+    assert detail["MonId"] == "PES"
+    assert detail["ImpTotal"] == invoice.total
+
+
+def test_each_unit_price_is_rounded_before_adding(client, db, usd_template, wsfe_calls):
+    """Las líneas impresas tienen que sumar el total: se redondea el precio, no el total."""
+    line = usd_template.lines[0]
+    line.unit_price = Decimal("33.33")
+    line.quantity = Decimal("3")
+    db.flush()
+
+    emit(client, usd_template.id, exchange_rate="1000.555")
+
+    invoice = db.execute(select(Invoice)).scalars().one()
+    # 33,33 × 1000,555 = 33.348,49815 → 33.348,50, y por 3 son 100.045,50.
+    assert invoice.lines[0].unit_price == Decimal("33348.50")
+    assert invoice.total == Decimal("100045.50")
+
+
+def test_emitting_remembers_the_rate_for_next_time(client, db, usd_template, wsfe_calls):
+    emit(client, usd_template.id, exchange_rate="1450.5")
+
+    db.refresh(usd_template)
+    assert usd_template.last_exchange_rate == Decimal("1450.5")
+
+
+def test_a_peso_template_ignores_the_rate(client, db, template, wsfe_calls):
+    emit(client, template.id, exchange_rate="1450.5")
+
+    invoice = db.execute(select(Invoice)).scalars().one()
+    assert invoice.total == Decimal("100.00")
+    assert invoice.exchange_rate is None
+    db.refresh(template)
+    assert template.last_exchange_rate is None
+
+
+def test_the_rate_has_to_be_positive(client, usd_template, wsfe_calls):
+    assert emit(client, usd_template.id, exchange_rate="0").status_code == 422
+
+
+def test_the_preview_of_a_dollar_template_without_a_rate(client, usd_template):
+    """Sin cotización no hay pesos que mostrar, pero el total en dólares sí."""
+    body = client.get(f"/invoice-templates/{usd_template.id}/preview").json()
+
+    assert body["currency"] == "USD"
+    assert Decimal(body["foreign_total"]) == Decimal("100")
+    assert body["exchange_rate"] is None
+    assert body["total"] is None
+
+
+def test_the_preview_converts_with_the_rate_it_is_given(client, usd_template):
+    body = client.get(
+        f"/invoice-templates/{usd_template.id}/preview", params={"exchange_rate": "1450.5"}
+    ).json()
+
+    assert Decimal(body["exchange_rate"]) == Decimal("1450.5")
+    assert Decimal(body["total"]) == Decimal("145050.00")
+    assert Decimal(body["foreign_total"]) == Decimal("100")
+
+
+def test_the_preview_proposes_the_last_rate(client, db, usd_template):
+    usd_template.last_exchange_rate = Decimal("1400")
+    db.flush()
+
+    body = client.get(f"/invoice-templates/{usd_template.id}/preview").json()
+
+    assert Decimal(body["exchange_rate"]) == Decimal("1400")
+    assert Decimal(body["total"]) == Decimal("140000.00")
+
+
+def test_the_preview_of_a_peso_template_has_no_foreign_total(client, template):
+    body = client.get(f"/invoice-templates/{template.id}/preview").json()
+
+    assert body["currency"] == "ARS"
+    assert body["foreign_total"] is None
+    assert body["exchange_rate"] is None
+    assert Decimal(body["total"]) == Decimal("100.00")

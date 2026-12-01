@@ -67,6 +67,15 @@ class DelegationNotVerifiedError(Exception):
     """
 
 
+class MissingExchangeRateError(Exception):
+    """Se quiso emitir un modelo en dólares sin decir a cuánto está el dólar.
+
+    422, como la fecha: es un dato que el usuario tiene que poner. La cotización de la emisión
+    anterior **no** se usa de relleno: la pantalla la propone, pero aplicarla sola sería
+    emitir por un importe que nadie confirmó.
+    """
+
+
 class InvalidEmissionDateError(Exception):
     """La fecha elegida para el comprobante está fuera de lo que ARCA acepta.
 

@@ -300,3 +300,18 @@ def test_a_cae_about_to_expire_is_still_printable():
     invoice = make_invoice(cae_expiry=date.today() - timedelta(days=1))
 
     assert "%PDF-".encode() in invoice_pdf.render_pdf(invoice)[:10]
+
+
+# --- Facturas de un modelo en dólares ------------------------------------------------------
+
+
+def test_a_converted_invoice_says_at_which_rate():
+    html = invoice_pdf.render_html(make_invoice(exchange_rate=Decimal("1450.5000")))
+
+    assert "cotización de $ 1450,5 por US$ 1" in html
+
+
+def test_a_peso_invoice_says_nothing_about_dollars():
+    html = invoice_pdf.render_html(make_invoice(exchange_rate=None))
+
+    assert "US$" not in html

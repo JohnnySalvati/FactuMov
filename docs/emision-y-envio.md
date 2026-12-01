@@ -211,6 +211,31 @@ verdad.
   curso puesto por default. Los tres van juntos o no va ninguno: el schema lo valida, y qué
   hacen falta lo decide el concepto, que el schema no ve y el router sí.
 
+### Modelos con los precios en dólares (2026-12-01, migración `b7d2e4f8a613`)
+Un modelo puede tener los precios cargados en dólares (`invoice_templates.currency = USD`).
+**La factura sale igual en pesos**: al emitir se pide la cotización del día y cada precio
+unitario se multiplica por ella. A ARCA viaja `MonId=PES`, como siempre.
+
+- **Por qué no emitir en `DOL`.** WSFE admite comprobantes en moneda extranjera con su
+  `MonCotiz`, pero eso cambia el comprobante (el total impreso pasa a estar en dólares),
+  obliga a consultar la cotización oficial de ARCA y le complica la contabilidad al que la
+  recibe. Lo que se pidió es cargar el contrato en dólares una vez y facturar en pesos.
+- **La cotización se carga al emitir, no en el modelo.** Es del día, no del modelo. Lo que el
+  modelo guarda es `last_exchange_rate`, la última que se usó, solo como propuesta: la
+  pantalla de emitir la pone en el campo y el usuario la corrige. El servidor **no** la usa de
+  relleno: sin cotización en el request, `/emit` contesta 422. Aplicar sola una cotización
+  vieja sería emitir por un importe que nadie confirmó.
+- **Se redondea cada precio unitario, no el total** (`services/emission.peso_lines`). Así
+  las líneas impresas suman el total que autoriza ARCA. El costo es que el total en pesos
+  puede diferir en centavos de "total en dólares × cotización".
+- **La factura guarda la cotización** (`invoices.exchange_rate`) y el PDF la imprime al pie
+  de los totales. Los precios de las líneas y los totales guardados ya están en pesos.
+- **El preview recalcula con lo que se tipea** (`GET /preview?exchange_rate=`), con medio
+  segundo de respiro, y el botón de emitir espera a que el total en pesos que se ve sea el de
+  la cotización que se va a mandar.
+- Cambiar la moneda en el editor **no convierte** los precios cargados: no hay cotización
+  en ese momento, y el que pasa a dólares tiene que escribir los US$ que cobra.
+
 ## Mandar la factura por email (2026-08-27)
 `GET /invoices/{id}/pdf` y `POST /invoices/{id}/send`, con `services/invoice_pdf.py`, el
 template `templates/invoice.html`, adjuntos en `services/email.py` y la columna

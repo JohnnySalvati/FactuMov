@@ -108,6 +108,24 @@ class Concepto(Enum):
         return self is not Concepto.products
 
 
+class Currency(Enum):
+    """En qué moneda están cargados los precios de un modelo.
+
+    **La factura sale siempre en pesos.** Un modelo en dólares es una comodidad de carga —el
+    contrato dice US$ 500 y es eso lo que el usuario quiere escribir una sola vez— y no un
+    comprobante en moneda extranjera: al emitir, cada precio se multiplica por la cotización
+    del día y a ARCA viaja `MonId=PES`. La alternativa, declararle a ARCA la factura en `DOL`
+    con su `MonCotiz`, cambia el comprobante (el total impreso pasa a estar en dólares), obliga
+    a pedirle a WSFE la cotización oficial y le complica la vida al que la recibe y la tiene
+    que contabilizar en pesos. No es lo que se pidió.
+
+    El valor es el código ISO, que es lo que guarda la columna y lo que viaja en el JSON.
+    """
+
+    ARS = "ARS"
+    USD = "USD"
+
+
 class DocType(Enum):
     CUIT = 80
     CUIL = 86
