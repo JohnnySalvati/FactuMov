@@ -15,6 +15,12 @@
 export const money = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' })
 
 /**
+ * Dólares, para los modelos que tienen los precios en dólares. `es-AR` lo escribe `US$`, que
+ * es como se lo escribe acá y lo que lo distingue a simple vista del `$` de los pesos.
+ */
+export const dollars = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'USD' })
+
+/**
  * `2026-08-27` → `27/08/2026`.
  *
  * Se parte el string a mano en vez de pasarlo por `new Date`. No es purismo: el constructor

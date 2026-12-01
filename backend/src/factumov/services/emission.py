@@ -14,17 +14,22 @@ sesión para el candado. Que un servicio importe `crud/` ya está establecido: l
 import datetime
 import logging
 from dataclasses import dataclass
+from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
 from factumov.crud import invoice as invoice_crud
-from factumov.enums import Concepto
-from factumov.exceptions import DelegationNotVerifiedError, InvalidEmissionDateError
+from factumov.enums import Concepto, Currency
+from factumov.exceptions import (
+    DelegationNotVerifiedError,
+    InvalidEmissionDateError,
+    MissingExchangeRateError,
+)
 from factumov.models.invoice import Invoice
 from factumov.models.invoice_line import InvoiceLine
 from factumov.models.invoice_template import InvoiceTemplate
 from factumov.services import wsfe
-from factumov.services.invoice_totals import InvoiceTotals, LineAmounts, compute_totals
+from factumov.services.invoice_totals import InvoiceTotals, LineAmounts, compute_totals, money
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +60,38 @@ def emission_date_bounds(
     return today - datetime.timedelta(days=days), today + datetime.timedelta(days=days)
 
 
+def peso_lines(template: InvoiceTemplate, exchange_rate: Decimal | None) -> list[LineAmounts]:
+    """Las líneas del modelo con el precio en pesos, que es en lo que se emite siempre.
+
+    Con un modelo en pesos son las líneas tal cual y la cotización no se mira. Con uno en
+    dólares, **cada precio unitario se convierte y se redondea al centavo antes de sumar**, y
+    no el total al final. Es lo que hace que la factura cierre: el PDF imprime precio por
+    cantidad línea por línea, ARCA controla que las líneas sumen el total, y la columna del
+    precio tiene escala 2. Convertir el total y repartirlo después daría un comprobante cuyas
+    líneas no suman lo que dice abajo. El costo es que el total en pesos puede diferir en
+    algunos centavos de "total en dólares × cotización", que es la diferencia que hace
+    cualquiera que pase una lista de precios a pesos.
+
+    La usan la vista previa y la emisión, por lo mismo que `emission_date_bounds`: que las dos
+    pantallas hagan la cuenta con la misma función es lo que evita que el número que se
+    confirma y el que se declara discrepen.
+    """
+    if template.currency is Currency.ARS:
+        rate = Decimal(1)
+    elif exchange_rate is None:
+        raise MissingExchangeRateError(str(template.id))
+    else:
+        rate = exchange_rate
+    return [
+        LineAmounts(
+            quantity=line.quantity,
+            unit_price=line.unit_price if rate == 1 else money(line.unit_price * rate),
+            iva_aliquot=line.iva_aliquot,
+        )
+        for line in template.lines
+    ]
+
+
 @dataclass(frozen=True)
 class EmissionRequest:
     """Lo poco que el usuario decide en el momento de emitir.
@@ -76,12 +113,16 @@ class EmissionRequest:
     from_date: datetime.date | None = None
     to_date: datetime.date | None = None
     due_date: datetime.date | None = None
+    # Cuántos pesos vale un dólar hoy. Solo cuenta si el modelo está en dólares: ver
+    # `peso_lines`.
+    exchange_rate: Decimal | None = None
 
 
 def _snapshot(
     template: InvoiceTemplate,
     request: EmissionRequest,
     today: datetime.date,
+    lines: list[LineAmounts],
     totals: InvoiceTotals,
 ) -> Invoice:
     """La factura con todo lo que se sabe **antes** de hablar con ARCA.
@@ -94,6 +135,9 @@ def _snapshot(
     de lo mismo: los importes guardados tienen que ser bit por bit los que viajaron en el
     request del CAE. Calcularlos dos veces daría hoy el mismo número y dejaría abierta la
     puerta a que un cambio de redondeo los separe.
+
+    Las líneas también llegan de afuera, ya en pesos, por la misma razón: el precio que se
+    guarda en cada línea tiene que ser el que se sumó para el total.
 
     Los datos del emisor y del receptor se **copian**, no se referencian — ver el docstring de
     `models/invoice.py`.
@@ -116,6 +160,7 @@ def _snapshot(
         net_total=totals.net,
         iva_total=totals.iva,
         total=totals.total,
+        exchange_rate=request.exchange_rate if template.currency is Currency.USD else None,
         issuer_name=issuer.name,
         issuer_trade_name=issuer.trade_name,
         issuer_tax_id=issuer.tax_id,
@@ -135,11 +180,11 @@ def _snapshot(
             InvoiceLine(
                 position=line.position,
                 description=line.description,
-                quantity=line.quantity,
-                unit_price=line.unit_price,
-                iva_aliquot=line.iva_aliquot,
+                quantity=amounts.quantity,
+                unit_price=amounts.unit_price,
+                iva_aliquot=amounts.iva_aliquot,
             )
-            for line in template.lines
+            for line, amounts in zip(template.lines, lines, strict=True)
         ],
     )
 
@@ -178,18 +223,11 @@ def emit(db: Session, template: InvoiceTemplate, request: EmissionRequest) -> In
             f"{first.strftime('%d/%m/%Y')} y el {last.strftime('%d/%m/%Y')}."
         )
 
-    totals = compute_totals(
-        template.voucher_type,
-        [
-            LineAmounts(
-                quantity=line.quantity,
-                unit_price=line.unit_price,
-                iva_aliquot=line.iva_aliquot,
-            )
-            for line in template.lines
-        ],
-    )
-    invoice = _snapshot(template, request, today=emission_date, totals=totals)
+    # La cotización se chequea acá, con la fecha y la delegación: también es algo que hace
+    # fallar la emisión y que se sabe sin salir a la red.
+    lines = peso_lines(template, request.exchange_rate)
+    totals = compute_totals(template.voucher_type, lines)
+    invoice = _snapshot(template, request, today=emission_date, lines=lines, totals=totals)
 
     # El candado se toma antes de preguntarle el número a ARCA y se suelta recién en el
     # commit del router. Ver `crud/invoice.lock_numbering`.
@@ -232,4 +270,8 @@ def emit(db: Session, template: InvoiceTemplate, request: EmissionRequest) -> In
     invoice.number = authorization.number
     invoice.cae = authorization.cae
     invoice.cae_expiry = authorization.cae_expiry
+    # La cotización que se acaba de usar queda como propuesta para la próxima emisión de este
+    # modelo. Va en la misma transacción que la factura: si el insert falla, tampoco cambia.
+    if invoice.exchange_rate is not None:
+        template.last_exchange_rate = invoice.exchange_rate
     return invoice_crud.create(db, invoice)

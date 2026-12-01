@@ -111,6 +111,11 @@ class Invoice(Base, TimestampMixin):
     net_total: Mapped[Decimal] = mapped_column(Numeric(precision=18, scale=2))
     iva_total: Mapped[Decimal] = mapped_column(Numeric(precision=18, scale=2))
     total: Mapped[Decimal] = mapped_column(Numeric(precision=18, scale=2))
+    # La cotización con la que se pasaron a pesos los precios de un modelo en dólares, o `None`
+    # si el modelo estaba en pesos. Los importes de arriba y los precios de las líneas ya
+    # están en pesos —son lo que ARCA autorizó—; esto queda para poder decir de dónde salieron,
+    # y el PDF lo imprime al pie de los totales.
+    exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(precision=18, scale=4))
 
     # --- Copia del emisor, tal como salió impreso ---
     issuer_name: Mapped[str] = mapped_column(String(150))

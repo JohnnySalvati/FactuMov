@@ -1,7 +1,8 @@
 import uuid
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Enum, ForeignKey, Integer, String, UniqueConstraint, Uuid
+from sqlalchemy import Enum, ForeignKey, Integer, Numeric, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from factumov.models.base import Base, TimestampMixin
@@ -10,7 +11,7 @@ if TYPE_CHECKING:
     from factumov.models.customer import Customer
     from factumov.models.fiscal_identity import FiscalIdentity
     from factumov.models.invoice_template_line import InvoiceTemplateLine
-from factumov.enums import Concepto, VoucherType
+from factumov.enums import Concepto, Currency, VoucherType
 from factumov.services.voucher import voucher_type_for
 
 
@@ -31,6 +32,22 @@ class InvoiceTemplate(Base, TimestampMixin):
     concepto: Mapped[Concepto] = mapped_column(
         Enum(Concepto), default=Concepto.products, server_default=Concepto.products.name
     )
+
+    # --- En qué moneda están los precios de las líneas ---
+    #
+    # Con `USD`, el `unit_price` de cada línea son dólares y la factura se emite en pesos
+    # multiplicándolos por la cotización que el usuario carga al emitir. Ver `Currency`.
+    #
+    # **La cotización no es del modelo: es del día.** Por eso no hay una columna "cotización"
+    # que se edite en el editor, sino un campo en la pantalla de emitir. Lo que sí se guarda es
+    # la última que se usó, y solo como propuesta para la próxima: el que emite todos los meses
+    # el mismo alquiler en dólares la corrige en vez de tipearla de cero. Nunca se aplica sola
+    # —el preview la ofrece y el usuario la confirma emitiendo— porque una cotización vieja
+    # aplicada en silencio es una factura por un importe que nadie decidió.
+    currency: Mapped[Currency] = mapped_column(
+        Enum(Currency), default=Currency.ARS, server_default=Currency.ARS.name
+    )
+    last_exchange_rate: Mapped[Decimal | None] = mapped_column(Numeric(precision=18, scale=4))
 
     # --- El mail con el que se manda la factura emitida de este modelo ---
     #

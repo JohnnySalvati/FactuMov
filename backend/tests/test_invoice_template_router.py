@@ -559,3 +559,38 @@ def test_a_free_account_can_clear_a_text_it_can_no_longer_edit(
 
     assert response.status_code == 200
     assert response.json()["email_subject"] is None
+
+
+# --- La moneda del modelo ----------------------------------------------------------------
+
+
+def test_a_template_is_in_pesos_unless_told_otherwise(client, fiscal_identity, customer):
+    body = client.post(URL, json=payload(fiscal_identity.id, customer.id)).json()
+
+    assert body["currency"] == "ARS"
+    assert body["last_exchange_rate"] is None
+
+
+def test_a_template_can_be_created_in_dollars(client, fiscal_identity, customer):
+    body = payload(fiscal_identity.id, customer.id)
+    body["currency"] = "USD"
+
+    response = client.post(URL, json=body)
+
+    assert response.status_code == 201
+    assert response.json()["currency"] == "USD"
+
+
+def test_patch_switches_the_currency(client, db, fiscal_identity, customer):
+    template = factories.make_invoice_template(db, fiscal_identity, customer)
+
+    response = client.patch(f"{URL}/{template.id}", json={"currency": "USD"})
+
+    assert response.json()["currency"] == "USD"
+
+
+def test_an_unknown_currency_is_rejected(client, fiscal_identity, customer):
+    body = payload(fiscal_identity.id, customer.id)
+    body["currency"] = "EUR"
+
+    assert client.post(URL, json=body).status_code == 422

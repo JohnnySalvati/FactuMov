@@ -58,6 +58,7 @@
   table.items tbody td { border-left: 1px solid #000; border-right: 1px solid #000; }
   .num { text-align: right; white-space: nowrap; }
 
+  .fx-note { margin: 0 6px 6px; font-size: 9px; text-align: right; }
   .totals-box { border: 1px solid #000; margin: 6px; padding: 8px 10px; display: table;
                 width: calc(100% - 12px); }
   .totals-right { display: table-cell; text-align: right; }
@@ -193,6 +194,12 @@
         </div>
       </div>
     </div>
+    {% if exchange_rate %}
+      {# El comprobante es en pesos; esto dice de dónde salieron los pesos. #}
+      <div class="fx-note">
+        Importes convertidos de dólares estadounidenses a una cotización de $ {{ exchange_rate }} por US$ 1.
+      </div>
+    {% endif %}
 
     <div class="foot">
       <div class="qr"><img src="{{ qr }}" alt="QR"></div>

@@ -313,6 +313,22 @@ export const CONCEPTO_LABELS: Record<Concepto, string> = {
 }
 
 /**
+ * En qué moneda están cargados los precios de un modelo. **La factura sale siempre en pesos**:
+ * con `USD`, al emitir se pide la cotización del día y cada precio se pasa a pesos con ella.
+ * Ver `Currency` en `enums.py` del backend.
+ */
+export const Currency = {
+  ARS: 'ARS',
+  USD: 'USD',
+} as const
+export type Currency = (typeof Currency)[keyof typeof Currency]
+
+export const CURRENCY_LABELS: Record<Currency, string> = {
+  [Currency.ARS]: 'Pesos',
+  [Currency.USD]: 'Dólares',
+}
+
+/**
  * El valor es el **código de ARCA**, igual que en el backend; la alícuota de verdad está en
  * `IVA_ALIQUOT_RATES`. Que el código no sea el porcentaje es de ARCA, no nuestro: el 5 es 21%.
  */
@@ -369,6 +385,12 @@ export interface InvoiceTemplate {
   voucher_type: VoucherType
   pos: number
   concepto: Concepto
+  currency: Currency
+  /**
+   * La cotización de la última emisión de este modelo, o `null`. Es solo la propuesta que la
+   * pantalla de emitir pone en el campo: el modelo no tiene cotización, la tiene el día.
+   */
+  last_exchange_rate: string | null
   /**
    * El asunto y el cuerpo del mail con el que se manda la factura emitida de este modelo.
    *
@@ -395,6 +417,7 @@ export interface InvoiceTemplateCreate {
   // sería decirle al servidor algo que él sabe mejor — y que puede cambiar después.
   pos: number
   concepto: Concepto
+  currency: Currency
   // El texto propio del mail, o `null` para mandar el de FactuMov. El campo vacío del
   // formulario viaja como `null` y no como `''`: son lo mismo para el backend —el schema lo
   // normaliza— pero mandar el vacío haría que el 402 del plan se dispare sobre un modelo que
@@ -450,6 +473,8 @@ export interface Invoice {
   net_total: string
   iva_total: string
   total: string
+  /** La cotización con la que se pasó a pesos un modelo en dólares; `null` si era en pesos. */
+  exchange_rate: string | null
 
   issuer_name: string
   /**
@@ -530,9 +555,18 @@ export interface InvoicePreview {
   customer_name: string
   customer_doc_number: string
   customer_email: string | null
-  net_total: string
-  iva_total: string
-  total: string
+  /**
+   * Los importes **en pesos**, que es lo que se declara. Con un modelo en dólares y sin
+   * ninguna cotización —ni la que se tipeó ni la de la emisión anterior— vienen en `null`.
+   */
+  net_total: string | null
+  iva_total: string | null
+  total: string | null
+  currency: Currency
+  /** El total en dólares de un modelo en dólares; `null` en uno en pesos. */
+  foreign_total: string | null
+  /** La cotización con la que se calcularon los pesos: la pedida o la de la vez anterior. */
+  exchange_rate: string | null
   needs_service_dates: boolean
   /** La fecha propuesta para el comprobante: hoy. */
   date: string
@@ -562,6 +596,8 @@ export interface EmitRequest {
   from_date?: string
   to_date?: string
   due_date?: string
+  /** Cuántos pesos vale un dólar hoy. Obligatoria con un modelo en dólares; si no, se ignora. */
+  exchange_rate?: string
 }
 
 /* --- Importación de PDF ------------------------------------------------------------- */
